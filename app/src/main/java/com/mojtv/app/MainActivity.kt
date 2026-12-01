@@ -100,7 +100,7 @@ class MainActivity : Activity() {
     private var hiddenCh = setOf<String>()
     private var order = listOf<String>()
     private var alias = mapOf<String, String>()
-    private var moveMap = mapOf<String, String>()
+    private var moveMap = mapOf<String, List<String>>()
     private var srcIdx = 0
     private var failRounds = 0
     private var gaveUp = false
@@ -557,10 +557,10 @@ class MainActivity : Activity() {
         }
         alias = am
         val mvs = r.optJSONArray("move")
-        val mm = HashMap<String, String>()
+        val mm = HashMap<String, ArrayList<String>>()
         if (mvs != null) for (k in 0 until mvs.length()) {
             val o = mvs.getJSONObject(k)
-            mm[o.getString("n")] = o.getString("g")
+            mm.getOrPut(o.getString("n")) { ArrayList() }.add(o.getString("g"))
         }
         moveMap = mm
     }
@@ -669,29 +669,35 @@ class MainActivity : Activity() {
 
     /** Pravila iz panela: sakrij grupe/kanale, preimenuj grupe, spoji duplikate, poredaj grupe. */
     private fun build(): List<Channel> {
-        val l = ArrayList<Channel>()
+        val orig = ArrayList<Channel>()
+        val copies = ArrayList<Channel>()
         for (pl in rawLists) for (c in pl) {
-            val mv = moveMap[c.name]
-            if (mv != null) {
-                if (!hiddenCh.contains(c.name) && !hiddenGroups.contains(mv)) l.add(c.copy(group = mv))
-            } else if (!hiddenGroups.contains(c.group) && !hiddenCh.contains(c.name)) {
-                l.add(c)
-            }
+            if (hiddenCh.contains(c.name)) continue
+            if (!hiddenGroups.contains(c.group)) orig.add(c)
+            val tg = moveMap[c.name]
+            if (tg != null) for (t in tg) if (!hiddenGroups.contains(t)) copies.add(c.copy(group = t, dup = true))
         }
-        var res: List<Channel> = if (mergeMode && dedupeMode > 0) Merge.dedupe(l, dedupeMode == 2) else l
+        var res: List<Channel> = if (mergeMode && dedupeMode > 0) Merge.dedupe(orig, dedupeMode == 2) else orig
+        var cps: List<Channel> = copies
+        if (mergeMode && dedupeMode > 0) {
+            val byG = LinkedHashMap<String, ArrayList<Channel>>()
+            for (c in copies) byG.getOrPut(c.group) { ArrayList() }.add(c)
+            val outc = ArrayList<Channel>()
+            for (v in byG.values) outc.addAll(Merge.dedupe(v, dedupeMode == 2))
+            cps = outc
+        }
         res = res.map { c ->
-            if (moveMap.containsKey(c.name)) c
-            else {
-                val a = alias[c.group]
-                if (a != null && a.isNotEmpty()) c.copy(group = a) else c
-            }
+            val a = alias[c.group]
+            if (a != null && a.isNotEmpty()) c.copy(group = a) else c
         }
+        res = res + cps
         // "HR", "hr " i "Hr" postaju jedna grupa
         val canon = HashMap<String, String>()
         res = res.map { c ->
             val g = canon.getOrPut(c.group.trim().lowercase()) { c.group.trim() }
             if (g != c.group) c.copy(group = g) else c
         }
+        res = res.distinctBy { it.group.lowercase() + "\u0001" + it.url }
         val names = LinkedHashSet<String>()
         for (c in res) names.add(c.group)
         val ord = ArrayList<String>()
@@ -843,7 +849,7 @@ class MainActivity : Activity() {
         var idx = i.mod(all.size)
         if (step != 0) {
             var n = 0
-            while (isLocked(all[idx]) && n < all.size) { idx = (idx + step).mod(all.size); n++ }
+            while ((isLocked(all[idx]) || all[idx].dup) && n < all.size) { idx = (idx + step).mod(all.size); n++ }
         }
         if (isLocked(all[idx])) { val t = idx; askPin { play(t) }; return }
         h.removeCallbacks(retry)
