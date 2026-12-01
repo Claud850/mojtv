@@ -90,6 +90,7 @@ class MainActivity : Activity() {
     private var blocked = false
     private var errorState = false
     private var mergeMode = true
+    private var dedupeMode = 1
     private var rulesVer = ""
     private var serverCat = ""
     private var reloading = false
@@ -101,6 +102,9 @@ class MainActivity : Activity() {
     private var alias = mapOf<String, String>()
     private var moveMap = mapOf<String, String>()
     private var srcIdx = 0
+    private var failRounds = 0
+    private var gaveUp = false
+    private val reportedFails = HashSet<String>()
     private var userAgent = ""
 
     private val h = Handler(Looper.getMainLooper())
@@ -110,7 +114,12 @@ class MainActivity : Activity() {
 
     private val hideOsd = Runnable { osdBox.visibility = View.GONE }
     private val hideControls = Runnable { controls.visibility = View.GONE }
-    private val retry = Runnable { if (current >= 0) play(current) }
+    private val retry = Runnable {
+        if (current >= 0 && !blocked) {
+            triedHls = false; srcIdx = 0
+            all.getOrNull(current)?.let { startUrl(it.url, false) }
+        }
+    }
     private val beat = object : Runnable {
         override fun run() {
             Thread {
@@ -163,6 +172,13 @@ class MainActivity : Activity() {
                     srcIdx++; triedHls = false
                     setStatus("Rezervni izvor " + (srcIdx + 1) + "…")
                     startUrl(urls[srcIdx], false)
+                    return
+                }
+                failRounds++
+                if (failRounds >= 2) {
+                    gaveUp = true
+                    setStatus("Kanal ne radi (" + e.errorCodeName + ")\n" + hostOf(url) + "\nPrijavljen u panel. Prebaci na drugi kanal ili pritisni OK za ponovni pokušaj.")
+                    reportFail(ch)
                     return
                 }
                 setStatus("Nema signala (" + e.errorCodeName + ")\n" + hostOf(url) + "\nPonovni pokušaj…")
@@ -389,6 +405,7 @@ class MainActivity : Activity() {
     private fun onTap() {
         if (menuPanel.visibility == View.VISIBLE) hideMenu()
         else if (errorState || all.isEmpty() && !blocked) { errorState = false; load() }
+        else if (gaveUp && !blocked) play(current)
         else if (!blocked) toggleControls()
     }
 
@@ -431,6 +448,16 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             u.take(70)
         }
+    }
+
+    private fun reportFail(c: Channel) {
+        if (!reportedFails.add(c.name)) return
+        Thread {
+            try {
+                get(Config.SERVER_URL + "api.php?a=fail&device=" + enc(deviceId()) + "&n=" + enc(c.name) + "&g=" + enc(c.group))
+            } catch (e: Throwable) {
+            }
+        }.start()
     }
 
     private fun hostOf(u: String): String = try { URL(u).host } catch (e: Exception) { "?" }
@@ -515,6 +542,7 @@ class MainActivity : Activity() {
 
     private fun applyRules(j: JSONObject) {
         mergeMode = j.optBoolean("merge", true)
+        dedupeMode = j.optInt("dedupe", 1)
         rulesVer = j.optString("ver")
         serverCat = j.optString("cat")
         val r = j.optJSONObject("rules") ?: return
@@ -650,7 +678,7 @@ class MainActivity : Activity() {
                 l.add(c)
             }
         }
-        var res: List<Channel> = if (mergeMode) Merge.dedupe(l) else l
+        var res: List<Channel> = if (mergeMode && dedupeMode > 0) Merge.dedupe(l, dedupeMode == 2) else l
         res = res.map { c ->
             if (moveMap.containsKey(c.name)) c
             else {
@@ -822,6 +850,8 @@ class MainActivity : Activity() {
         current = idx
         triedHls = false
         srcIdx = 0
+        failRounds = 0
+        gaveUp = false
         val c = all[idx]
         startUrl(c.url, false)
         prefs.edit().putString("last", c.url).apply()

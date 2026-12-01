@@ -4,18 +4,19 @@ object Merge {
     private val reTag = Regex("\\b(fhd|uhd|hd|sd|4k|hevc|h265|h264|raw|backup)\\b")
     private val reNon = Regex("[^\\p{L}\\p{N}]")
 
-    fun key(name: String): String {
+    /** strip=true: "RTL HD" i "RTL" su isti kanal; strip=false: razlikuju se. */
+    fun key(name: String, strip: Boolean): String {
         var s = name.lowercase()
-        s = reTag.replace(s, " ")
+        if (strip) s = reTag.replace(s, " ")
         s = reNon.replace(s, "")
         return if (s.isEmpty()) name.lowercase() else s
     }
 
     /** Isti kanal (po imenu) iz više lista -> jedan kanal + rezervne poveznice. */
-    fun dedupe(list: List<Channel>): List<Channel> {
+    fun dedupe(list: List<Channel>, strip: Boolean): List<Channel> {
         val map = LinkedHashMap<String, Channel>()
         for (c in list) {
-            val k = key(c.name)
+            val k = key(c.name, strip)
             val e = map[k]
             if (e == null) {
                 map[k] = c
