@@ -4,7 +4,8 @@ data class Channel(
     val no: Int, val name: String, val group: String,
     val url: String, val logo: String, val tvgId: String,
     val alts: List<String> = emptyList(),
-    val dup: Boolean = false
+    val dup: Boolean = false,
+    val src: String = ""
 )
 
 class Parsed(val channels: List<Channel>, val epg: String)

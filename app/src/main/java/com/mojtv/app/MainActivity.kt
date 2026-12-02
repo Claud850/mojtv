@@ -66,7 +66,7 @@ class MainActivity : Activity() {
     private lateinit var groupSpinner: Spinner
     private lateinit var plSpinner: Spinner
 
-    private class PlRef(val name: String, val url: String)
+    private class PlRef(val id: String, val name: String, val url: String)
     private class Row(val logo: ImageView, val title: TextView, val sub: TextView, val star: TextView)
 
     private var plists = listOf<PlRef>()
@@ -600,7 +600,7 @@ class MainActivity : Activity() {
         val l = ArrayList<PlRef>()
         for (k in 0 until arr.length()) {
             val o = arr.getJSONObject(k)
-            l.add(PlRef(o.getString("name"), o.getString("url")))
+            l.add(PlRef(o.optString("id"), o.getString("name"), o.getString("url")))
         }
         plists = l
         cache.clear()
@@ -624,7 +624,7 @@ class MainActivity : Activity() {
             var err = ""
             for (i in lists.indices) {
                 try {
-                    val p = cache[i] ?: fetchList(lists[i].url).also { cache[i] = it }
+                    val p = cache[i] ?: fetchList(lists[i].url, lists[i].id).also { cache[i] = it }
                     raws.add(p.channels)
                     if (epg.isEmpty()) epg = p.epg
                 } catch (e: Exception) {
@@ -643,11 +643,11 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun fetchList(u: String): Parsed {
+    private fun fetchList(u: String, id: String): Parsed {
         val body = http(u)
         val p = M3U.parse(body)
         if (p.channels.isEmpty()) throw IOException("prazan odgovor: " + body.take(60).replace('\n', ' '))
-        return p
+        return Parsed(p.channels.map { it.copy(src = id) }, p.epg)
     }
 
     private fun loadPlaylist(i: Int, tried: Int = 0) {
@@ -657,7 +657,7 @@ class MainActivity : Activity() {
         setStatus("Učitavanje liste…")
         Thread {
             try {
-                val p = fetchList(plists[i].url)
+                val p = fetchList(plists[i].url, plists[i].id)
                 ui { cache[i] = p; rawLists = listOf(p.channels); epgFromList = p.epg; compose(true) }
             } catch (e: Exception) {
                 ui {
@@ -754,7 +754,7 @@ class MainActivity : Activity() {
         val src = rawLists.flatten()
         if (src.isEmpty()) return
         val sb = StringBuilder()
-        for (c in src) sb.append(c.group).append('\u0001').append(c.name).append('\n')
+        for (c in src) sb.append(c.group).append('\u0001').append(c.name).append('\u0001').append(c.src).append('\n')
         val hash = sb.toString().hashCode().toString()
         if (hash == serverCat) return
         Thread {
@@ -764,6 +764,7 @@ class MainActivity : Activity() {
                     val e = JSONArray()
                     e.put(c.group)
                     e.put(c.name)
+                    e.put(c.src)
                     arr.put(e)
                 }
                 val url = Config.SERVER_URL + "api.php?a=catalog&device=" + enc(deviceId()) + "&hash=" + hash
