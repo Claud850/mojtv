@@ -101,6 +101,7 @@ class MainActivity : Activity() {
     private var order = listOf<String>()
     private var alias = mapOf<String, String>()
     private var moveMap = mapOf<String, List<String>>()
+    private var exclSet = setOf<String>()
     private var srcIdx = 0
     private var failRounds = 0
     private var gaveUp = false
@@ -563,6 +564,13 @@ class MainActivity : Activity() {
             mm.getOrPut(o.getString("n")) { ArrayList() }.add(o.getString("g"))
         }
         moveMap = mm
+        val xs = HashSet<String>()
+        val xa = r.optJSONArray("excl")
+        if (xa != null) for (k in 0 until xa.length()) {
+            val o = xa.getJSONObject(k)
+            xs.add(o.getString("g") + "\u0001" + o.getString("n"))
+        }
+        exclSet = xs
     }
 
     private fun refreshRules() {
@@ -673,7 +681,7 @@ class MainActivity : Activity() {
         val copies = ArrayList<Channel>()
         for (pl in rawLists) for (c in pl) {
             if (hiddenCh.contains(c.name)) continue
-            if (!hiddenGroups.contains(c.group)) orig.add(c)
+            if (!hiddenGroups.contains(c.group) && !exclSet.contains(c.group + "\u0001" + c.name)) orig.add(c)
             val tg = moveMap[c.name]
             if (tg != null) for (t in tg) if (!hiddenGroups.contains(t)) copies.add(c.copy(group = t, dup = true))
         }
