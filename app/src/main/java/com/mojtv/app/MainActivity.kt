@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -66,7 +67,10 @@ class MainActivity : Activity() {
     private lateinit var groupSpinner: Spinner
     private lateinit var plSpinner: Spinner
 
-    private class PlRef(val id: String, val name: String, val url: String)
+    private class PlRef(
+        val id: String, val name: String, val url: String,
+        val type: String = "m3u", val server: String = "", val user: String = "", val pass: String = ""
+    )
     private class Row(val logo: ImageView, val title: TextView, val sub: TextView, val star: TextView)
 
     private var plists = listOf<PlRef>()
@@ -600,7 +604,7 @@ class MainActivity : Activity() {
         val l = ArrayList<PlRef>()
         for (k in 0 until arr.length()) {
             val o = arr.getJSONObject(k)
-            l.add(PlRef(o.optString("id"), o.getString("name"), o.getString("url")))
+            l.add(PlRef(o.optString("id"), o.getString("name"), o.optString("url"), o.optString("type", "m3u"), o.optString("server"), o.optString("user"), o.optString("pass")))
         }
         plists = l
         cache.clear()
@@ -624,7 +628,7 @@ class MainActivity : Activity() {
             var err = ""
             for (i in lists.indices) {
                 try {
-                    val p = cache[i] ?: fetchList(lists[i].url, lists[i].id).also { cache[i] = it }
+                    val p = cache[i] ?: fetchPl(lists[i]).also { cache[i] = it }
                     raws.add(p.channels)
                     if (epg.isEmpty()) epg = p.epg
                 } catch (e: Exception) {
@@ -643,6 +647,38 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun js(o: JSONObject, k: String): String = if (o.isNull(k)) "" else o.optString(k)
+
+    private fun fetchPl(p: PlRef): Parsed = if (p.type == "xtream") fetchXtream(p) else fetchList(p.url, p.id)
+
+    /** Xtream Codes: prave kategorije, logotipi i EPG ID-ovi izravno od pružatelja (samo TV uživo). */
+    private fun fetchXtream(p: PlRef): Parsed {
+        val base = p.server.trimEnd('/')
+        val q = "username=" + enc(p.user) + "&password=" + enc(p.pass)
+        val bad = "Xtream: neispravan odgovor (provjeri server, korisnika i lozinku)"
+        val cats = HashMap<String, String>()
+        val ca = try { JSONArray(http("$base/player_api.php?$q&action=get_live_categories")) } catch (e: org.json.JSONException) { throw IOException(bad) }
+        for (i in 0 until ca.length()) {
+            val o = ca.optJSONObject(i) ?: continue
+            cats[js(o, "category_id")] = js(o, "category_name").trim()
+        }
+        val sa = try { JSONArray(http("$base/player_api.php?$q&action=get_live_streams")) } catch (e: org.json.JSONException) { throw IOException(bad) }
+        val out = ArrayList<Channel>()
+        val u = Uri.encode(p.user)
+        val pw = Uri.encode(p.pass)
+        for (i in 0 until sa.length()) {
+            val o = sa.optJSONObject(i) ?: continue
+            val sid = js(o, "stream_id")
+            val name = js(o, "name").trim()
+            if (sid.isEmpty() || name.isEmpty()) continue
+            val grp = (cats[js(o, "category_id")] ?: "").ifEmpty { "Ostalo" }
+            val ts = "$base/live/$u/$pw/$sid"
+            out.add(Channel(0, name, grp, ts + ".ts", js(o, "stream_icon"), js(o, "epg_channel_id"), listOf(ts + ".m3u8"), false, p.id))
+        }
+        if (out.isEmpty()) throw IOException("Xtream: nema kanala (provjeri pretplatu)")
+        return Parsed(out, "$base/xmltv.php?$q")
+    }
+
     private fun fetchList(u: String, id: String): Parsed {
         val body = http(u)
         val p = M3U.parse(body)
@@ -657,7 +693,7 @@ class MainActivity : Activity() {
         setStatus("Učitavanje liste…")
         Thread {
             try {
-                val p = fetchList(plists[i].url, plists[i].id)
+                val p = fetchPl(plists[i])
                 ui { cache[i] = p; rawLists = listOf(p.channels); epgFromList = p.epg; compose(true) }
             } catch (e: Exception) {
                 ui {
