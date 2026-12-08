@@ -721,7 +721,12 @@ class MainActivity : Activity() {
             val tg = moveMap[c.name]
             if (tg != null) for (t in tg) if (!hiddenGroups.contains(t)) copies.add(c.copy(group = t, dup = true))
         }
-        var res: List<Channel> = if (mergeMode && dedupeMode > 0) Merge.dedupe(orig, dedupeMode == 2) else orig
+        val grp3 = mergeMode && dedupeMode == 3
+        val origA: List<Channel> = if (grp3) orig.map { c ->
+            val a = alias[c.group]
+            if (a != null && a.isNotEmpty()) c.copy(group = a) else c
+        } else orig
+        var res: List<Channel> = if (mergeMode && dedupeMode > 0) Merge.dedupe(origA, dedupeMode == 2, grp3) else orig
         var cps: List<Channel> = copies
         if (mergeMode && dedupeMode > 0) {
             val byG = LinkedHashMap<String, ArrayList<Channel>>()
@@ -730,9 +735,11 @@ class MainActivity : Activity() {
             for (v in byG.values) outc.addAll(Merge.dedupe(v, dedupeMode == 2))
             cps = outc
         }
-        res = res.map { c ->
-            val a = alias[c.group]
-            if (a != null && a.isNotEmpty()) c.copy(group = a) else c
+        if (!grp3) {
+            res = res.map { c ->
+                val a = alias[c.group]
+                if (a != null && a.isNotEmpty()) c.copy(group = a) else c
+            }
         }
         res = res + cps
         // "HR", "hr " i "Hr" postaju jedna grupa

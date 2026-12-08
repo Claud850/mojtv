@@ -13,10 +13,10 @@ object Merge {
     }
 
     /** Isti kanal (po imenu) iz više lista -> jedan kanal + rezervne poveznice. */
-    fun dedupe(list: List<Channel>, strip: Boolean): List<Channel> {
+    fun dedupe(list: List<Channel>, strip: Boolean, byGroup: Boolean = false): List<Channel> {
         val map = LinkedHashMap<String, Channel>()
         for (c in list) {
-            val k = key(c.name, strip)
+            val k = (if (byGroup) c.group.trim().lowercase() + "\u0001" else "") + key(c.name, strip)
             val e = map[k]
             if (e == null) {
                 map[k] = c
