@@ -28,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.media3.common.MediaItem
@@ -71,6 +72,7 @@ class MainActivity : Activity() {
         val id: String, val name: String, val url: String,
         val type: String = "m3u", val server: String = "", val user: String = "", val pass: String = ""
     )
+    private class VodCat(val pl: PlRef, val id: String, val name: String)
     private class Row(val logo: ImageView, val title: TextView, val sub: TextView, val star: TextView)
 
     private var plists = listOf<PlRef>()
@@ -107,6 +109,18 @@ class MainActivity : Activity() {
     private var moveMap = mapOf<String, List<String>>()
     private var exclSet = setOf<String>()
     private var srcIdx = 0
+    private var vodEnabled = true
+    private var vodMenu = false
+    private var vodMode = false
+    private var vodItem: Channel? = null
+    private var vodCats = listOf<VodCat>()
+    private var vodItems = listOf<Channel>()
+    private val vodCache = ConcurrentHashMap<String, List<Channel>>()
+    private lateinit var modeRow: LinearLayout
+    private lateinit var btnRow: LinearLayout
+    private lateinit var seekRow: LinearLayout
+    private lateinit var seekBar: SeekBar
+    private lateinit var seekTime: TextView
     private var failRounds = 0
     private var gaveUp = false
     private val reportedFails = HashSet<String>()
@@ -169,6 +183,10 @@ class MainActivity : Activity() {
             }
             override fun onPlayerError(e: PlaybackException) {
                 if (blocked) return
+                if (vodMode) {
+                    setStatus("Film se ne može pustiti (" + e.errorCodeName + ")\nProvjeri pretplatu ili probaj drugi film.")
+                    return
+                }
                 val ch = all.getOrNull(current) ?: return
                 val urls = listOf(ch.url) + ch.alts
                 val url = urls[srcIdx.coerceIn(0, urls.size - 1)]
@@ -192,6 +210,7 @@ class MainActivity : Activity() {
         })
         load()
         h.postDelayed(beat, 60000)
+        h.postDelayed(vodTick, 1000)
     }
 
     // ---------------- UI ----------------
@@ -242,9 +261,15 @@ class MainActivity : Activity() {
             val v = cv ?: makeRow()
             val r = v.tag as Row
             val c = shown[p]
-            r.title.text = (if (isLocked(c)) "🔒 " else "") + c.no + ". " + c.name
-            r.sub.text = Epg.now(c.tvgId)?.title ?: c.group
-            r.star.text = if (favs.contains(c.url)) "★" else ""
+            if (vodMenu) {
+                r.title.text = c.name
+                r.sub.text = c.group
+                r.star.text = ""
+            } else {
+                r.title.text = (if (isLocked(c)) "🔒 " else "") + c.no + ". " + c.name
+                r.sub.text = Epg.now(c.tvgId)?.title ?: c.group
+                r.star.text = if (favs.contains(c.url)) "★" else ""
+            }
             r.logo.load(if (c.logo.isEmpty()) null else c.logo)
             return v
         }
@@ -280,17 +305,35 @@ class MainActivity : Activity() {
         root.addView(status, FrameLayout.LayoutParams(wc, wc).apply { gravity = Gravity.CENTER })
 
         controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             setBackgroundColor(0xAA000000.toInt()); setPadding(dp(8), dp(10), dp(8), dp(10)); visibility = View.GONE
         }
+        btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        seekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(6)); visibility = View.GONE
+        }
+        seekBar = SeekBar(this).apply { max = 1; keyProgressIncrement = 10 }
+        seekTime = TextView(this).apply { textSize = 14f; setTextColor(Color.WHITE); setPadding(dp(10), 0, 0, 0) }
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && vodMode) { player.seekTo(progress * 1000L); keepControls() }
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        seekRow.addView(seekBar, LinearLayout.LayoutParams(0, wc, 1f))
+        seekRow.addView(seekTime, LinearLayout.LayoutParams(wc, wc))
         btnPlay = btn("⏸") { if (player.isPlaying) player.pause() else player.play() }
         btnFav = btn("☆") { all.getOrNull(current)?.let { toggleFav(it) } }
-        controls.addView(btn("☰ Izbornik") { showMenu() })
-        controls.addView(btn("⏮") { play(current - 1, -1) })
-        controls.addView(btnPlay)
-        controls.addView(btn("⏭") { play(current + 1, 1) })
-        controls.addView(btnFav)
-        controls.addView(btn("⛶ Format") { cycleResize() })
+        btnRow.addView(btn("☰ Izbornik") { showMenu() })
+        btnRow.addView(btn("⏮") { if (vodMode) seekBy(-10000) else play(current - 1, -1) })
+        btnRow.addView(btnPlay)
+        btnRow.addView(btn("⏭") { if (vodMode) seekBy(10000) else play(current + 1, 1) })
+        btnRow.addView(btnFav)
+        btnRow.addView(btn("⛶ Format") { cycleResize() })
+        controls.addView(seekRow, LinearLayout.LayoutParams(mp, wc))
+        controls.addView(btnRow, LinearLayout.LayoutParams(mp, wc))
         root.addView(controls, FrameLayout.LayoutParams(mp, wc).apply { gravity = Gravity.BOTTOM })
 
         menuPanel = LinearLayout(this).apply {
@@ -310,27 +353,32 @@ class MainActivity : Activity() {
         }
         groupSpinner = Spinner(this)
         groupSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { applyFilter() }
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { if (vodMenu) onVodCategory(pos) else applyFilter() }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
         search = EditText(this).apply {
             hint = "Traži kanal…"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
         }
         search.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) { applyFilter() }
+            override fun afterTextChanged(s: Editable?) { if (vodMenu) applyVodFilter() else applyFilter() }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         list = ListView(this)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ ->
-            shown.getOrNull(pos)?.let { play(it.no - 1) }
+            if (vodMenu) shown.getOrNull(pos)?.let { playVod(it) }
+            else shown.getOrNull(pos)?.let { play(it.no - 1) }
             hideMenu()
         }
         list.setOnItemLongClickListener { _, _, pos, _ ->
-            shown.getOrNull(pos)?.let { toggleFav(it) }
+            if (!vodMenu) shown.getOrNull(pos)?.let { toggleFav(it) }
             true
         }
+        modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
+        modeRow.addView(btn("📺 TV") { setVodMenu(false) })
+        modeRow.addView(btn("🎬 Filmovi") { setVodMenu(true) })
+        menuPanel.addView(modeRow, LinearLayout.LayoutParams(mp, wc))
         menuPanel.addView(plSpinner, LinearLayout.LayoutParams(mp, wc))
         menuPanel.addView(groupSpinner, LinearLayout.LayoutParams(mp, wc))
         menuPanel.addView(search, LinearLayout.LayoutParams(mp, wc))
@@ -347,6 +395,7 @@ class MainActivity : Activity() {
     private fun fmt(t: Long) = tf.format(Date(t))
 
     private fun updateOsd() {
+        if (vodMode) return
         val c = all.getOrNull(current) ?: return
         val sb = StringBuilder()
         if (c.logo.isNotEmpty()) {
@@ -374,6 +423,7 @@ class MainActivity : Activity() {
     }
 
     private fun showOsd() {
+        if (vodMode) { flash(vodItem?.name ?: "", 4000); return }
         updateOsd(); osdBox.visibility = View.VISIBLE
         h.removeCallbacks(hideOsd); h.postDelayed(hideOsd, 5000)
     }
@@ -388,7 +438,7 @@ class MainActivity : Activity() {
 
     private fun toggleControls() {
         if (controls.visibility == View.VISIBLE) controls.visibility = View.GONE
-        else { controls.visibility = View.VISIBLE; keepControls(); controls.getChildAt(2).requestFocus() }
+        else { controls.visibility = View.VISIBLE; keepControls(); btnRow.getChildAt(2).requestFocus() }
     }
 
     private fun showMenu() {
@@ -548,6 +598,8 @@ class MainActivity : Activity() {
     private fun applyRules(j: JSONObject) {
         mergeMode = j.optBoolean("merge", true)
         dedupeMode = j.optInt("dedupe", 1)
+        vodEnabled = j.optBoolean("vod", true)
+        updateModeRow()
         rulesVer = j.optString("ver")
         serverCat = j.optString("cat")
         val r = j.optJSONObject("rules") ?: return
@@ -608,6 +660,8 @@ class MainActivity : Activity() {
         }
         plists = l
         cache.clear()
+        vodCats = listOf(); vodCache.clear()
+        updateModeRow()
         loadedIdx = -1
         if (l.isEmpty()) { setStatus("Nema playlisti.\nDodaj ih u panelu."); return }
         if (mergeMode) { plSpinner.visibility = View.GONE; loadMerged(); return }
@@ -772,12 +826,7 @@ class MainActivity : Activity() {
             setStatus("Nema kanala za prikaz."); return
         }
         groups = all.map { it.group }.distinct()
-        val items = ArrayList<String>()
-        items.add("Sve grupe")
-        items.add("★ Favoriti")
-        for (g in groups) items.add(if (groupLocked(g)) "🔒 $g" else g)
-        groupSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
-        applyFilter()
+        if (!vodMenu) { fillGroupSpinner(); applyFilter() }
         loadEpg(epgFromList)
         uploadCatalog()
         if (autoPlay) {
@@ -845,6 +894,165 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun fillGroupSpinner() {
+        val items = ArrayList<String>()
+        items.add("Sve grupe")
+        items.add("★ Favoriti")
+        for (g in groups) items.add(if (groupLocked(g)) "🔒 $g" else g)
+        groupSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+    }
+
+    // ---------------- Filmovi (Xtream VOD) ----------------
+    private fun updateModeRow() {
+        val has = vodEnabled && plists.any { it.type == "xtream" }
+        modeRow.visibility = if (has) View.VISIBLE else View.GONE
+        if (!has && vodMenu) setVodMenu(false)
+    }
+
+    private fun setVodMenu(on: Boolean) {
+        vodMenu = on
+        search.setText("")
+        search.hint = if (on) "Traži film…" else "Traži kanal…"
+        if (on) {
+            plSpinner.visibility = View.GONE
+            vodItems = listOf(); shown = listOf()
+            if (vodCats.isEmpty()) loadVodCats() else fillVodSpinner()
+        } else {
+            plSpinner.visibility = if (plists.size > 1 && !mergeMode) View.VISIBLE else View.GONE
+            fillGroupSpinner(); applyFilter()
+        }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun fillVodSpinner() {
+        val multi = vodCats.map { it.pl.id }.distinct().size > 1
+        val items = ArrayList<String>()
+        items.add("Odaberi kategoriju filmova")
+        for (c in vodCats) items.add((if (groupLocked(c.name)) "🔒 " else "") + c.name + (if (multi) " (" + c.pl.name + ")" else ""))
+        groupSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+    }
+
+    private fun loadVodCats() {
+        flash("Učitavanje kategorija…", 3000)
+        val xs = plists.filter { it.type == "xtream" }
+        Thread {
+            val out = ArrayList<VodCat>()
+            var err = ""
+            for (p in xs) {
+                try {
+                    val base = p.server.trimEnd('/')
+                    val q = "username=" + enc(p.user) + "&password=" + enc(p.pass)
+                    val ca = JSONArray(http("$base/player_api.php?$q&action=get_vod_categories"))
+                    for (i in 0 until ca.length()) {
+                        val o = ca.optJSONObject(i) ?: continue
+                        val id = js(o, "category_id")
+                        if (id.isEmpty()) continue
+                        out.add(VodCat(p, id, js(o, "category_name").trim().ifEmpty { "Ostalo" }))
+                    }
+                } catch (e: Exception) {
+                    err = errText(e)
+                }
+            }
+            ui {
+                vodCats = out
+                if (out.isEmpty()) flash("Nema kategorija filmova" + (if (err.isNotEmpty()) "\n" + err else ""), 5000)
+                if (vodMenu) { fillVodSpinner(); adapter.notifyDataSetChanged() }
+            }
+        }.start()
+    }
+
+    private fun onVodCategory(pos: Int) {
+        if (pos <= 0 || pos > vodCats.size) { vodItems = listOf(); shown = listOf(); adapter.notifyDataSetChanged(); return }
+        val vc = vodCats[pos - 1]
+        if (groupLocked(vc.name) && !unlocked) { askPin { onVodCategory(pos) }; return }
+        val key = vc.pl.id + ":" + vc.id
+        val cached = vodCache[key]
+        if (cached != null) { vodItems = cached; applyVodFilter(); return }
+        flash("Učitavanje filmova…", 3000)
+        Thread {
+            try {
+                val base = vc.pl.server.trimEnd('/')
+                val q = "username=" + enc(vc.pl.user) + "&password=" + enc(vc.pl.pass)
+                val sa = JSONArray(http("$base/player_api.php?$q&action=get_vod_streams&category_id=" + enc(vc.id)))
+                val u = Uri.encode(vc.pl.user)
+                val pw = Uri.encode(vc.pl.pass)
+                val out = ArrayList<Channel>()
+                for (i in 0 until sa.length()) {
+                    val o = sa.optJSONObject(i) ?: continue
+                    val sid = js(o, "stream_id")
+                    val name = js(o, "name").trim()
+                    if (sid.isEmpty() || name.isEmpty()) continue
+                    val ext = js(o, "container_extension").ifEmpty { "mp4" }
+                    out.add(Channel(0, name, vc.name, "$base/movie/$u/$pw/$sid.$ext", js(o, "stream_icon"), "", emptyList(), false, vc.pl.id))
+                }
+                ui {
+                    vodCache[key] = out
+                    vodItems = out
+                    applyVodFilter()
+                    if (out.isEmpty()) flash("Kategorija je prazna", 3000)
+                }
+            } catch (e: Exception) {
+                ui { flash("Greška: " + errText(e), 6000) }
+            }
+        }.start()
+    }
+
+    private fun applyVodFilter() {
+        val q = search.text.toString().trim().lowercase()
+        shown = if (q.isEmpty()) vodItems else vodItems.filter { it.name.lowercase().contains(q) }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun playVod(c: Channel) {
+        h.removeCallbacks(retry)
+        failRounds = 0; gaveUp = false
+        vodMode = true; vodItem = c
+        seekRow.visibility = View.VISIBLE
+        btnFav.visibility = View.GONE
+        player.setMediaItem(MediaItem.fromUri(c.url))
+        player.prepare()
+        player.playWhenReady = true
+        flash(c.name, 4000)
+    }
+
+    private fun exitVod() {
+        if (!vodMode) return
+        vodMode = false; vodItem = null
+        seekRow.visibility = View.GONE
+        btnFav.visibility = View.VISIBLE
+    }
+
+    private fun fmtTime(ms: Long): String {
+        val s = ms / 1000
+        val hh = s / 3600
+        val mm = (s % 3600) / 60
+        val ss = s % 60
+        return if (hh > 0) String.format(Locale.US, "%d:%02d:%02d", hh, mm, ss) else String.format(Locale.US, "%02d:%02d", mm, ss)
+    }
+
+    private fun seekBy(ms: Long) {
+        val d = player.duration
+        var t = player.currentPosition + ms
+        if (t < 0) t = 0
+        if (d > 0 && t > d - 1000) t = d - 1000
+        player.seekTo(t)
+        flash(fmtTime(t) + (if (d > 0) " / " + fmtTime(d) else ""), 1500)
+    }
+
+    private val vodTick = object : Runnable {
+        override fun run() {
+            if (vodMode) {
+                val d = player.duration
+                if (d > 0) {
+                    seekBar.max = (d / 1000).toInt()
+                    if (!seekBar.isPressed) seekBar.progress = (player.currentPosition / 1000).toInt()
+                    seekTime.text = fmtTime(player.currentPosition) + " / " + fmtTime(d)
+                }
+            }
+            h.postDelayed(this, 1000)
+        }
+    }
+
     private fun applyFilter() {
         val g = groupSpinner.selectedItemPosition
         val q = search.text.toString().trim().lowercase()
@@ -898,6 +1106,7 @@ class MainActivity : Activity() {
     // ---------------- Reprodukcija ----------------
     private fun play(i: Int, step: Int = 0) {
         if (all.isEmpty() || blocked) return
+        exitVod()
         var idx = i.mod(all.size)
         if (step != 0) {
             var n = 0
@@ -928,10 +1137,23 @@ class MainActivity : Activity() {
         if (menuPanel.visibility == View.VISIBLE) {
             if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU) { hideMenu(); return true }
             if (k == KeyEvent.KEYCODE_PROG_YELLOW) {
-                shown.getOrNull(list.selectedItemPosition)?.let { toggleFav(it) }
+                if (!vodMenu) shown.getOrNull(list.selectedItemPosition)?.let { toggleFav(it) }
                 return true
             }
             return super.onKeyDown(k, e)
+        }
+        if (vodMode) {
+            when (k) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10000); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10000); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { seekBy(60000); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { seekBy(-60000); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (player.isPlaying) player.pause() else player.play()
+                    controls.visibility = View.VISIBLE; keepControls()
+                    return true
+                }
+            }
         }
         when (k) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> { play(current + 1, 1); return true }
