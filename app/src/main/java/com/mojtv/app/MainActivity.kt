@@ -25,10 +25,12 @@ import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.SeekBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.media3.common.MediaItem
@@ -73,6 +75,7 @@ class MainActivity : Activity() {
         val type: String = "m3u", val server: String = "", val user: String = "", val pass: String = ""
     )
     private class VodCat(val pl: PlRef, val id: String, val name: String)
+    private class Ep(val title: String, val url: String, val season: Int, val num: Int)
     private class Row(val logo: ImageView, val title: TextView, val sub: TextView, val star: TextView)
 
     private var plists = listOf<PlRef>()
@@ -110,6 +113,11 @@ class MainActivity : Activity() {
     private var exclSet = setOf<String>()
     private var srcIdx = 0
     private var vodEnabled = true
+    private var seriesEnabled = true
+    private var serMode = false
+    private var serCats = listOf<VodCat>()
+    private lateinit var btnMov: TextView
+    private lateinit var btnSer: TextView
     private var vodMenu = false
     private var vodMode = false
     private var vodItem: Channel? = null
@@ -121,6 +129,12 @@ class MainActivity : Activity() {
     private lateinit var seekRow: LinearLayout
     private lateinit var seekBar: SeekBar
     private lateinit var seekTime: TextView
+    private lateinit var btnSearch: TextView
+    private lateinit var viewRow: LinearLayout
+    private lateinit var grid: GridView
+    private val viewBtns = ArrayList<TextView>()
+    private var vodView = 1 // 0 popis, 1 minijature, 2 posteri
+    private val posterAdapter = PosterAdapter()
     private var failRounds = 0
     private var gaveUp = false
     private val reportedFails = HashSet<String>()
@@ -159,6 +173,7 @@ class MainActivity : Activity() {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         favs = HashSet<String>(prefs.getStringSet("fav", HashSet<String>()) ?: HashSet<String>())
+        vodView = prefs.getInt("vodview", 1).coerceIn(0, 2)
         buildUi()
         val dsf = DataSource.Factory {
             val f = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
@@ -253,7 +268,45 @@ class MainActivity : Activity() {
         return root
     }
 
+    private class Tile(val img: ImageView, val title: TextView)
+
+    private fun makeTile(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(6))
+        }
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF22262F.toInt())
+        }
+        root.addView(img, LinearLayout.LayoutParams(dp(120), dp(170)))
+        val title = TextView(this).apply {
+            textSize = 12f; setTextColor(Color.WHITE); gravity = Gravity.CENTER_HORIZONTAL
+            maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+        }
+        root.addView(title, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.tag = Tile(img, title)
+        return root
+    }
+
+    private inner class PosterAdapter : BaseAdapter() {
+        override fun getCount() = shown.size
+        override fun getItem(p: Int): Any = shown[p]
+        override fun getItemId(p: Int) = p.toLong()
+        override fun getView(p: Int, cv: View?, parent: ViewGroup?): View {
+            val v = cv ?: makeTile()
+            val t = v.tag as Tile
+            val c = shown[p]
+            t.title.text = c.name
+            t.img.load(if (c.logo.isEmpty()) null else c.logo)
+            return v
+        }
+    }
+
     private inner class ChAdapter : BaseAdapter() {
+        override fun notifyDataSetChanged() {
+            super.notifyDataSetChanged()
+            posterAdapter.notifyDataSetChanged()
+        }
         override fun getCount() = shown.size
         override fun getItem(p: Int): Any = shown[p]
         override fun getItemId(p: Int) = p.toLong()
@@ -263,9 +316,18 @@ class MainActivity : Activity() {
             val c = shown[p]
             if (vodMenu) {
                 r.title.text = c.name
-                r.sub.text = c.group
+                r.sub.visibility = View.GONE
                 r.star.text = ""
+                if (vodView == 0) {
+                    r.logo.visibility = View.GONE
+                } else {
+                    r.logo.visibility = View.VISIBLE
+                    r.logo.layoutParams = LinearLayout.LayoutParams(dp(52), dp(76))
+                }
             } else {
+                r.logo.visibility = View.VISIBLE
+                r.logo.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                r.sub.visibility = View.VISIBLE
                 r.title.text = (if (isLocked(c)) "🔒 " else "") + c.no + ". " + c.name
                 r.sub.text = Epg.now(c.tvgId)?.title ?: c.group
                 r.star.text = if (favs.contains(c.url)) "★" else ""
@@ -367,7 +429,7 @@ class MainActivity : Activity() {
         list = ListView(this)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ ->
-            if (vodMenu) shown.getOrNull(pos)?.let { playVod(it) }
+            if (vodMenu) shown.getOrNull(pos)?.let { openVod(it) }
             else shown.getOrNull(pos)?.let { play(it.no - 1) }
             hideMenu()
         }
@@ -376,13 +438,35 @@ class MainActivity : Activity() {
             true
         }
         modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
-        modeRow.addView(btn("📺 TV") { setVodMenu(false) })
-        modeRow.addView(btn("🎬 Filmovi") { setVodMenu(true) })
+        btnMov = btn("🎬 Filmovi") { setVodMenu(true) }
+        btnSer = btn("📚 Serije") { setVodMenu(true, true) }
+        for (b in listOf(btn("📺 TV") { setVodMenu(false) }, btnMov, btnSer)) { b.textSize = 16f; modeRow.addView(b) }
         menuPanel.addView(modeRow, LinearLayout.LayoutParams(mp, wc))
+        viewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
+        val names = arrayOf("Popis", "Mini", "Posteri")
+        for (i in 0 until 3) {
+            val b = btn(names[i]) { setVodView(i) }
+            viewBtns.add(b)
+            viewRow.addView(b)
+        }
+        menuPanel.addView(viewRow, LinearLayout.LayoutParams(mp, wc))
         menuPanel.addView(plSpinner, LinearLayout.LayoutParams(mp, wc))
         menuPanel.addView(groupSpinner, LinearLayout.LayoutParams(mp, wc))
+        search.visibility = View.GONE
+        btnSearch = btn("🔍 Traži") { askSearch() }
         menuPanel.addView(search, LinearLayout.LayoutParams(mp, wc))
+        menuPanel.addView(btnSearch)
+        grid = GridView(this).apply {
+            numColumns = GridView.AUTO_FIT; columnWidth = dp(130); stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            gravity = Gravity.CENTER_HORIZONTAL; verticalSpacing = dp(6); visibility = View.GONE
+        }
+        grid.adapter = posterAdapter
+        grid.setOnItemClickListener { _, _, pos, _ ->
+            shown.getOrNull(pos)?.let { openVod(it) }
+            hideMenu()
+        }
         menuPanel.addView(list, LinearLayout.LayoutParams(mp, mp))
+        menuPanel.addView(grid, LinearLayout.LayoutParams(mp, mp))
         root.addView(menuPanel, FrameLayout.LayoutParams(dp(460), mp).apply { gravity = Gravity.START })
 
         setContentView(root)
@@ -446,7 +530,7 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged()
         val pos = shown.indexOfFirst { it.no - 1 == current }
         if (pos >= 0) list.setSelection(pos)
-        list.requestFocus()
+        if (vodMenu && vodView == 2) grid.requestFocus() else list.requestFocus()
     }
 
     private fun hideMenu() { menuPanel.visibility = View.GONE }
@@ -599,6 +683,7 @@ class MainActivity : Activity() {
         mergeMode = j.optBoolean("merge", true)
         dedupeMode = j.optInt("dedupe", 1)
         vodEnabled = j.optBoolean("vod", true)
+        seriesEnabled = j.optBoolean("series", true)
         updateModeRow()
         rulesVer = j.optString("ver")
         serverCat = j.optString("cat")
@@ -660,7 +745,7 @@ class MainActivity : Activity() {
         }
         plists = l
         cache.clear()
-        vodCats = listOf(); vodCache.clear()
+        vodCats = listOf(); serCats = listOf(); vodCache.clear()
         updateModeRow()
         loadedIdx = -1
         if (l.isEmpty()) { setStatus("Nema playlisti.\nDodaj ih u panelu."); return }
@@ -904,36 +989,65 @@ class MainActivity : Activity() {
 
     // ---------------- Filmovi (Xtream VOD) ----------------
     private fun updateModeRow() {
-        val has = vodEnabled && plists.any { it.type == "xtream" }
+        val hasX = plists.any { it.type == "xtream" }
+        val has = hasX && (vodEnabled || seriesEnabled)
+        btnMov.visibility = if (vodEnabled) View.VISIBLE else View.GONE
+        btnSer.visibility = if (seriesEnabled) View.VISIBLE else View.GONE
         modeRow.visibility = if (has) View.VISIBLE else View.GONE
-        if (!has && vodMenu) setVodMenu(false)
+        if (vodMenu && (!has || (serMode && !seriesEnabled) || (!serMode && !vodEnabled))) setVodMenu(false)
     }
 
-    private fun setVodMenu(on: Boolean) {
+    private fun cats(): List<VodCat> = if (serMode) serCats else vodCats
+
+    private fun openVod(c: Channel) { if (serMode) showSeriesDetail(c) else showVodDetail(c) }
+
+    private fun setVodMenu(on: Boolean, series: Boolean = false) {
         vodMenu = on
+        serMode = on && series
         search.setText("")
-        search.hint = if (on) "Traži film…" else "Traži kanal…"
+        updateSearchBtn()
+        search.hint = if (on) (if (serMode) "Traži seriju…" else "Traži film…") else "Traži kanal…"
         if (on) {
             plSpinner.visibility = View.GONE
             vodItems = listOf(); shown = listOf()
-            if (vodCats.isEmpty()) loadVodCats() else fillVodSpinner()
+            if (cats().isEmpty()) loadVodCats() else fillVodSpinner()
         } else {
             plSpinner.visibility = if (plists.size > 1 && !mergeMode) View.VISIBLE else View.GONE
             fillGroupSpinner(); applyFilter()
         }
+        applyVodView()
+    }
+
+    private fun setVodView(v: Int) {
+        vodView = v
+        prefs.edit().putInt("vodview", v).apply()
+        applyVodView()
+    }
+
+    private fun applyVodView() {
+        val posters = vodMenu && vodView == 2
+        grid.visibility = if (posters) View.VISIBLE else View.GONE
+        list.visibility = if (posters) View.GONE else View.VISIBLE
+        viewRow.visibility = if (vodMenu) View.VISIBLE else View.GONE
+        for (i in viewBtns.indices) viewBtns[i].alpha = if (i == vodView) 1f else 0.55f
+        val w = if (posters) (resources.displayMetrics.widthPixels * 0.92).toInt() else dp(460)
+        menuPanel.layoutParams = FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT).apply { gravity = Gravity.START }
         adapter.notifyDataSetChanged()
+        if (menuPanel.visibility == View.VISIBLE) { if (posters) grid.requestFocus() else list.requestFocus() }
     }
 
     private fun fillVodSpinner() {
-        val multi = vodCats.map { it.pl.id }.distinct().size > 1
+        val cl = cats()
+        val multi = cl.map { it.pl.id }.distinct().size > 1
         val items = ArrayList<String>()
-        items.add("Odaberi kategoriju filmova")
-        for (c in vodCats) items.add((if (groupLocked(c.name)) "🔒 " else "") + c.name + (if (multi) " (" + c.pl.name + ")" else ""))
+        items.add(if (serMode) "Odaberi kategoriju serija" else "Odaberi kategoriju filmova")
+        for (c in cl) items.add((if (groupLocked(c.name)) "🔒 " else "") + c.name + (if (multi) " (" + c.pl.name + ")" else ""))
         groupSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
     }
 
     private fun loadVodCats() {
         flash("Učitavanje kategorija…", 3000)
+        val ser = serMode
         val xs = plists.filter { it.type == "xtream" }
         Thread {
             val out = ArrayList<VodCat>()
@@ -942,7 +1056,7 @@ class MainActivity : Activity() {
                 try {
                     val base = p.server.trimEnd('/')
                     val q = "username=" + enc(p.user) + "&password=" + enc(p.pass)
-                    val ca = JSONArray(http("$base/player_api.php?$q&action=get_vod_categories"))
+                    val ca = JSONArray(http("$base/player_api.php?$q&action=" + (if (ser) "get_series_categories" else "get_vod_categories")))
                     for (i in 0 until ca.length()) {
                         val o = ca.optJSONObject(i) ?: continue
                         val id = js(o, "category_id")
@@ -954,36 +1068,45 @@ class MainActivity : Activity() {
                 }
             }
             ui {
-                vodCats = out
-                if (out.isEmpty()) flash("Nema kategorija filmova" + (if (err.isNotEmpty()) "\n" + err else ""), 5000)
+                if (ser) serCats = out else vodCats = out
+                if (out.isEmpty()) flash("Nema kategorija" + (if (err.isNotEmpty()) "\n" + err else ""), 5000)
                 if (vodMenu) { fillVodSpinner(); adapter.notifyDataSetChanged() }
             }
         }.start()
     }
 
     private fun onVodCategory(pos: Int) {
-        if (pos <= 0 || pos > vodCats.size) { vodItems = listOf(); shown = listOf(); adapter.notifyDataSetChanged(); return }
-        val vc = vodCats[pos - 1]
+        val cl = cats()
+        if (pos <= 0 || pos > cl.size) { vodItems = listOf(); shown = listOf(); adapter.notifyDataSetChanged(); return }
+        val vc = cl[pos - 1]
         if (groupLocked(vc.name) && !unlocked) { askPin { onVodCategory(pos) }; return }
-        val key = vc.pl.id + ":" + vc.id
+        val ser = serMode
+        val key = (if (ser) "s:" else "m:") + vc.pl.id + ":" + vc.id
         val cached = vodCache[key]
         if (cached != null) { vodItems = cached; applyVodFilter(); return }
-        flash("Učitavanje filmova…", 3000)
+        flash(if (ser) "Učitavanje serija…" else "Učitavanje filmova…", 3000)
         Thread {
             try {
                 val base = vc.pl.server.trimEnd('/')
                 val q = "username=" + enc(vc.pl.user) + "&password=" + enc(vc.pl.pass)
-                val sa = JSONArray(http("$base/player_api.php?$q&action=get_vod_streams&category_id=" + enc(vc.id)))
+                val sa = JSONArray(http("$base/player_api.php?$q&action=" + (if (ser) "get_series" else "get_vod_streams") + "&category_id=" + enc(vc.id)))
                 val u = Uri.encode(vc.pl.user)
                 val pw = Uri.encode(vc.pl.pass)
                 val out = ArrayList<Channel>()
                 for (i in 0 until sa.length()) {
                     val o = sa.optJSONObject(i) ?: continue
-                    val sid = js(o, "stream_id")
-                    val name = js(o, "name").trim()
-                    if (sid.isEmpty() || name.isEmpty()) continue
-                    val ext = js(o, "container_extension").ifEmpty { "mp4" }
-                    out.add(Channel(0, name, vc.name, "$base/movie/$u/$pw/$sid.$ext", js(o, "stream_icon"), "", emptyList(), false, vc.pl.id))
+                    if (ser) {
+                        val sid = js(o, "series_id")
+                        val name = js(o, "name").trim()
+                        if (sid.isEmpty() || name.isEmpty()) continue
+                        out.add(Channel(0, name, vc.name, "", js(o, "cover").ifEmpty { js(o, "stream_icon") }, sid, emptyList(), false, vc.pl.id))
+                    } else {
+                        val sid = js(o, "stream_id")
+                        val name = js(o, "name").trim()
+                        if (sid.isEmpty() || name.isEmpty()) continue
+                        val ext = js(o, "container_extension").ifEmpty { "mp4" }
+                        out.add(Channel(0, name, vc.name, "$base/movie/$u/$pw/$sid.$ext", js(o, "stream_icon"), sid, emptyList(), false, vc.pl.id))
+                    }
                 }
                 ui {
                     vodCache[key] = out
@@ -1001,6 +1124,212 @@ class MainActivity : Activity() {
         val q = search.text.toString().trim().lowercase()
         shown = if (q.isEmpty()) vodItems else vodItems.filter { it.name.lowercase().contains(q) }
         adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSearchBtn() {
+        val q = search.text.toString().trim()
+        btnSearch.text = if (q.isEmpty()) "🔍 Traži" else "🔍 \"" + q + "\"  (promijeni)"
+    }
+
+    private fun askSearch() {
+        val et = EditText(this)
+        et.setSingleLine()
+        et.setText(search.text.toString())
+        et.setSelection(et.text.length)
+        et.hint = if (vodMenu) "Naziv filma" else "Naziv kanala"
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Traži")
+            .setView(et)
+            .setPositiveButton("Traži") { _, _ -> search.setText(et.text.toString().trim()); updateSearchBtn() }
+            .setNeutralButton("Očisti") { _, _ -> search.setText(""); updateSearchBtn() }
+            .setNegativeButton("Odustani", null)
+            .create()
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+        et.requestFocus()
+        et.setOnEditorActionListener { _, _, _ ->
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            true
+        }
+    }
+
+    /** Detalji filma: plakat, opis i gumb Pokreni (opis dolazi od pružatelja, ako ga ima). */
+    private fun showVodDetail(c: Channel) {
+        val pl = plists.firstOrNull { it.id == c.src }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(12), dp(16), dp(4))
+        }
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START }
+        root.addView(img, LinearLayout.LayoutParams(dp(120), dp(180)))
+        val tv = TextView(this).apply {
+            textSize = 14f; setTextColor(Color.WHITE); setPadding(dp(14), 0, 0, 0)
+            text = "Učitavanje opisa…"
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        root.addView(sv, LinearLayout.LayoutParams(dp(420), dp(240)))
+        if (c.logo.isNotEmpty()) img.load(c.logo)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(c.name)
+            .setView(root)
+            .setPositiveButton("▶ Pokreni") { _, _ -> playVod(c) }
+            .setNegativeButton("Natrag", null)
+            .create()
+        dlg.show()
+        if (pl == null || c.tvgId.isEmpty()) { tv.text = "Opis nije dostupan."; return }
+        Thread {
+            var txt = "Opis nije dostupan."
+            try {
+                val base = pl.server.trimEnd('/')
+                val q = "username=" + enc(pl.user) + "&password=" + enc(pl.pass)
+                val j = JSONObject(http("$base/player_api.php?$q&action=get_vod_info&vod_id=" + enc(c.tvgId)))
+                val info = j.optJSONObject("info")
+                if (info != null) {
+                    val year = js(info, "releasedate").ifEmpty { js(info, "releaseDate") }.ifEmpty { js(info, "year") }
+                    val rating = js(info, "rating")
+                    val meta = listOf(year, js(info, "genre"), if (rating.isNotEmpty() && rating != "0") "★ " + rating else "", js(info, "duration"))
+                        .filter { it.isNotEmpty() }
+                    val sb = StringBuilder()
+                    if (meta.isNotEmpty()) sb.append(meta.joinToString(" · ")).append("\n\n")
+                    val plot = js(info, "plot").ifEmpty { js(info, "description") }
+                    sb.append(if (plot.isNotEmpty()) plot else "Opis nije dostupan.")
+                    val dir = js(info, "director")
+                    val cast = js(info, "cast")
+                    if (dir.isNotEmpty()) sb.append("\n\nRežija: ").append(dir)
+                    if (cast.isNotEmpty()) sb.append("\n\nGlumci: ").append(cast)
+                    txt = sb.toString()
+                }
+            } catch (e: Exception) {
+            }
+            ui { if (dlg.isShowing) tv.text = txt }
+        }.start()
+    }
+
+    /** Serija: opis, odabir sezone i popis epizoda (Xtream get_series_info). */
+    private fun showSeriesDetail(c: Channel) {
+        val pl = plists.firstOrNull { it.id == c.src } ?: return
+        val mp = ViewGroup.LayoutParams.MATCH_PARENT
+        val wc = ViewGroup.LayoutParams.WRAP_CONTENT
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START }
+        top.addView(img, LinearLayout.LayoutParams(dp(100), dp(150)))
+        val tv = TextView(this).apply {
+            textSize = 13f; setTextColor(Color.WHITE); setPadding(dp(12), 0, 0, 0)
+            text = "Učitavanje…"
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        top.addView(sv, LinearLayout.LayoutParams(dp(420), dp(150)))
+        root.addView(top, LinearLayout.LayoutParams(wc, wc))
+        val seasonSpin = Spinner(this)
+        root.addView(seasonSpin, LinearLayout.LayoutParams(mp, wc))
+        val epList = ListView(this)
+        root.addView(epList, LinearLayout.LayoutParams(mp, dp(180)))
+        if (c.logo.isNotEmpty()) img.load(c.logo)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(c.name)
+            .setView(root)
+            .setNegativeButton("Zatvori", null)
+            .create()
+        dlg.show()
+        val seasons = ArrayList<Pair<Int, List<Ep>>>()
+        epList.setOnItemClickListener { _, _, pos, _ ->
+            val ep = seasons.getOrNull(seasonSpin.selectedItemPosition)?.second?.getOrNull(pos)
+            if (ep != null) {
+                dlg.dismiss()
+                playVod(Channel(0, c.name + " – " + ep.title, c.group, ep.url, c.logo, "", emptyList(), false, c.src))
+            }
+        }
+        seasonSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val eps = seasons.getOrNull(pos)?.second ?: return
+                epList.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, eps.map { it.title })
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        Thread {
+            var txt = "Opis nije dostupan."
+            var err = ""
+            val found = ArrayList<Pair<Int, List<Ep>>>()
+            try {
+                val base = pl.server.trimEnd('/')
+                val q = "username=" + enc(pl.user) + "&password=" + enc(pl.pass)
+                val j = JSONObject(http("$base/player_api.php?$q&action=get_series_info&series_id=" + enc(c.tvgId)))
+                val info = j.optJSONObject("info")
+                if (info != null) {
+                    val year = js(info, "releaseDate").ifEmpty { js(info, "releasedate") }.ifEmpty { js(info, "year") }
+                    val rating = js(info, "rating")
+                    val meta = listOf(year, js(info, "genre"), if (rating.isNotEmpty() && rating != "0") "★ " + rating else "")
+                        .filter { it.isNotEmpty() }
+                    val sb = StringBuilder()
+                    if (meta.isNotEmpty()) sb.append(meta.joinToString(" · ")).append("\n\n")
+                    val plot = js(info, "plot").ifEmpty { js(info, "description") }
+                    sb.append(if (plot.isNotEmpty()) plot else "Opis nije dostupan.")
+                    val dir = js(info, "director")
+                    val cast = js(info, "cast")
+                    if (dir.isNotEmpty()) sb.append("\n\nRežija: ").append(dir)
+                    if (cast.isNotEmpty()) sb.append("\n\nGlumci: ").append(cast)
+                    txt = sb.toString()
+                }
+                val u = Uri.encode(pl.user)
+                val pw = Uri.encode(pl.pass)
+                val bySeason = java.util.TreeMap<Int, ArrayList<Ep>>()
+                fun addEp(o: JSONObject, hint: Int) {
+                    val id = js(o, "id")
+                    if (id.isEmpty()) return
+                    val sn = js(o, "season").toIntOrNull() ?: hint
+                    val num = js(o, "episode_num").toIntOrNull() ?: 0
+                    val ext = js(o, "container_extension").ifEmpty { "mp4" }
+                    val t = js(o, "title").ifEmpty { "Epizoda " + num }
+                    bySeason.getOrPut(sn) { ArrayList() }.add(Ep("S" + sn + "E" + num + "  " + t, "$base/series/$u/$pw/$id.$ext", sn, num))
+                }
+                val eps = j.opt("episodes")
+                if (eps is JSONObject) {
+                    val keys = eps.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val arr = eps.optJSONArray(k) ?: continue
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            addEp(o, k.toIntOrNull() ?: 0)
+                        }
+                    }
+                } else if (eps is JSONArray) {
+                    for (i in 0 until eps.length()) {
+                        val e0 = eps.opt(i)
+                        if (e0 is JSONArray) {
+                            for (x in 0 until e0.length()) {
+                                val o = e0.optJSONObject(x) ?: continue
+                                addEp(o, i + 1)
+                            }
+                        } else if (e0 is JSONObject) {
+                            addEp(e0, 0)
+                        }
+                    }
+                }
+                for ((sn, l) in bySeason) {
+                    l.sortBy { it.num }
+                    found.add(Pair(sn, l))
+                }
+            } catch (e: Exception) {
+                err = errText(e)
+            }
+            ui {
+                if (dlg.isShowing) {
+                    tv.text = txt + (if (found.isEmpty()) "\n\n" + (if (err.isNotEmpty()) err else "Nema epizoda.") else "")
+                    seasons.clear()
+                    seasons.addAll(found)
+                    if (found.isNotEmpty()) {
+                        seasonSpin.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, found.map { "Sezona " + it.first })
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun playVod(c: Channel) {
@@ -1133,6 +1462,11 @@ class MainActivity : Activity() {
     }
 
     // ---------------- Tipke (daljinski) ----------------
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_DOWN && controls.visibility == View.VISIBLE) keepControls()
+        return super.dispatchKeyEvent(e)
+    }
+
     override fun onKeyDown(k: Int, e: KeyEvent): Boolean {
         if (menuPanel.visibility == View.VISIBLE) {
             if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU) { hideMenu(); return true }
@@ -1143,12 +1477,18 @@ class MainActivity : Activity() {
             return super.onKeyDown(k, e)
         }
         if (vodMode) {
+            val bar = controls.visibility == View.VISIBLE
             when (k) {
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10000); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10000); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { seekBy(60000); return true }
-                KeyEvent.KEYCODE_DPAD_DOWN -> { seekBy(-60000); return true }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10000); return true }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10000); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (!bar) { seekBy(-10000); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (!bar) { seekBy(10000); return true }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> if (!bar) {
+                    controls.visibility = View.VISIBLE; keepControls()
+                    btnRow.getChildAt(0).requestFocus()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (!bar) {
                     if (player.isPlaying) player.pause() else player.play()
                     controls.visibility = View.VISIBLE; keepControls()
                     return true
