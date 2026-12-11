@@ -9,8 +9,9 @@ android {
         applicationId = "com.mojtv.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        val runNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "20").toIntOrNull() ?: 20
+        versionCode = runNo
+        versionName = "build $runNo"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
