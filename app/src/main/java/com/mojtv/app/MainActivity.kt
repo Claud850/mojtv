@@ -2,6 +2,7 @@ package com.mojtv.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -46,6 +47,8 @@ import androidx.media3.ui.PlayerView
 import coil.load
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.core.content.FileProvider
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -494,9 +497,7 @@ class MainActivity : Activity() {
         }
         menuPanel.addView(list, LinearLayout.LayoutParams(mp, 0, 1f))
         menuPanel.addView(grid, LinearLayout.LayoutParams(mp, 0, 1f))
-        menuPanel.addView(TextView(this).apply {
-            text = "MojTV " + appVer; textSize = 10f; setTextColor(0xFF777777.toInt()); gravity = Gravity.END
-        }, LinearLayout.LayoutParams(mp, wc))
+        menuPanel.addView(sbtn("MojTV " + appVer + " · provjeri ažuriranje") { checkUpdate(true) }.apply { textSize = 11f; alpha = 0.75f })
         root.addView(menuPanel, FrameLayout.LayoutParams(dp(460), mp).apply { gravity = Gravity.START })
 
         setContentView(root)
@@ -642,6 +643,127 @@ class MainActivity : Activity() {
 
     private fun beatUrl(): String = initUrl().replace("a=init", "a=beat")
 
+    private var updateEnabled = true
+    private var updateChecked = false
+
+    @Suppress("DEPRECATION")
+    private val appCode: Int by lazy {
+        try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else pi.versionCode
+        } catch (e: Exception) { 0 }
+    }
+
+    /** Provjerava ima li na GitHubu novija verzija (izdanje "build-N") i nudi ažuriranje. */
+    private fun checkUpdate(manual: Boolean) {
+        if (!manual && (!updateEnabled || updateChecked)) return
+        updateChecked = true
+        Thread {
+            try {
+                val r = get("https://api.github.com/repos/" + Config.GITHUB_REPO + "/releases/latest")
+                if (r.first != 200) throw IOException("HTTP " + r.first)
+                val j = JSONObject(r.second)
+                val no = Regex("[0-9]+").find(j.optString("tag_name"))?.value?.toIntOrNull() ?: 0
+                val assets = j.optJSONArray("assets")
+                var url = ""
+                if (assets != null) for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    if (js(a, "name").endsWith(".apk")) { url = js(a, "browser_download_url"); break }
+                }
+                ui {
+                    if (no > appCode && url.isNotEmpty()) askUpdate(no, url)
+                    else if (manual) flash("Imaš najnoviju verziju (build " + appCode + ")", 3000)
+                }
+            } catch (e: Exception) {
+                if (manual) ui { flash("Provjera ažuriranja nije uspjela: " + errText(e), 5000) }
+            }
+        }.start()
+    }
+
+    private fun askUpdate(no: Int, url: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Dostupno ažuriranje")
+            .setMessage("Nova verzija: build " + no + "\nTrenutna: build " + appCode + "\n\nPreuzeti i instalirati?")
+            .setPositiveButton("Ažuriraj") { _, _ -> downloadAndInstall(url) }
+            .setNegativeButton("Kasnije", null)
+            .show()
+    }
+
+    private fun downloadAndInstall(url: String) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            flash("Dopusti instalaciju iz ove aplikacije, pa ponovno odaberi Ažuriraj", 8000)
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName)))
+            } catch (e: Exception) {
+            }
+            return
+        }
+        flash("Preuzimanje ažuriranja…", 60000)
+        Thread {
+            try {
+                val dir = File(cacheDir, "update")
+                dir.mkdirs()
+                val f = File(dir, "MojTV.apk")
+                if (f.exists()) f.delete()
+                downloadFile(url, f)
+                ui { installApk(f) }
+            } catch (e: Exception) {
+                ui { flash("Preuzimanje nije uspjelo: " + errText(e), 6000) }
+            }
+        }.start()
+    }
+
+    private fun downloadFile(u: String, f: File) {
+        var url = u
+        for (i in 0..6) {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            c.readTimeout = 60000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", "MojTV")
+            val code = c.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = c.getHeaderField("Location") ?: break
+                url = URL(URL(url), loc).toString()
+                c.disconnect()
+                continue
+            }
+            if (code !in 200..299) throw IOException("HTTP " + code)
+            val total = c.contentLength
+            var done = 0L
+            var last = 0
+            c.inputStream.use { ins ->
+                f.outputStream().use { out ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (total > 0) {
+                            val pc = (done * 100 / total).toInt()
+                            if (pc >= last + 10) { last = pc; ui { flash("Preuzimanje " + pc + "%", 60000) } }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        throw IOException("Previše preusmjeravanja")
+    }
+
+    private fun installApk(f: File) {
+        try {
+            val uri = if (Build.VERSION.SDK_INT >= 24) FileProvider.getUriForFile(this, packageName + ".fileprovider", f) else Uri.fromFile(f)
+            val i = Intent(Intent.ACTION_VIEW)
+            i.setDataAndType(uri, "application/vnd.android.package-archive")
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (e: Exception) {
+            flash("Instalacija nije uspjela: " + errText(e), 6000)
+        }
+    }
+
     private val appVer: String by lazy {
         try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
     }
@@ -680,7 +802,7 @@ class MainActivity : Activity() {
                 }
                 if (r.first != 200) throw IOException("HTTP " + r.first + " – server: " + shortUrl(Config.SERVER_URL + "api.php"))
                 val j = JSONObject(r.second)
-                ui { blocked = false; applySettings(j); applyRules(j); setupPlaylists(j) }
+                ui { blocked = false; applySettings(j); applyRules(j); setupPlaylists(j); checkUpdate(false) }
             } catch (e: Exception) {
                 ui { errorState = true; setStatus("Greška (server): " + errText(e) + "\nDodirni za ponovni pokušaj") }
             }
@@ -718,6 +840,7 @@ class MainActivity : Activity() {
         dedupeMode = j.optInt("dedupe", 1)
         vodEnabled = j.optBoolean("vod", true)
         seriesEnabled = j.optBoolean("series", true)
+        updateEnabled = j.optBoolean("update", true)
         updateModeRow()
         rulesVer = j.optString("ver")
         serverCat = j.optString("cat")

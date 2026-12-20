@@ -18,6 +18,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    signingConfigs {
+        create("mojtv") {
+            storeFile = file("mojtv.keystore")
+            storePassword = "IsvpFSGPI3KcVgw0r72ZHD"
+            keyAlias = "mojtv"
+            keyPassword = "IsvpFSGPI3KcVgw0r72ZHD"
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("mojtv") }
+    }
     lint { abortOnError = false; checkReleaseBuilds = false }
 }
 dependencies {
@@ -25,4 +36,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("io.coil-kt:coil:2.6.0")
+    implementation("androidx.core:core:1.12.0")
 }
