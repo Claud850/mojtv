@@ -1,5 +1,14 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      objavi:
+        description: "Objavi korisnicima (aplikacije nude azuriranje)"
+        type: boolean
+        default: false
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,3 +21,10 @@ jobs:
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: MojTV-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+      - name: Izdanje (probno ili za korisnike)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MojTV.apk
+          if [ "${{ inputs.objavi }}" = "true" ]; then FLAG="--latest"; else FLAG="--prerelease"; fi
+          gh release create "build-${{ github.run_number }}" MojTV.apk --repo "${{ github.repository }}" --title "build ${{ github.run_number }}" --notes "Automatsko izdanje" $FLAG
