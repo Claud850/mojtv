@@ -18,13 +18,13 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
-      - run: gradle assembleDebug
+      - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
-        with: { name: MojTV-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with: { name: MojTV-apk, path: app/build/outputs/apk/release/app-release.apk }
       - name: Izdanje (probno ili za korisnike)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MojTV.apk
+          cp app/build/outputs/apk/release/app-release.apk MojTV.apk
           if [ "${{ inputs.objavi }}" = "true" ]; then FLAG="--latest"; else FLAG="--prerelease"; fi
           gh release create "build-${{ github.run_number }}" MojTV.apk --repo "${{ github.repository }}" --title "build ${{ github.run_number }}" --notes "Automatsko izdanje" $FLAG
