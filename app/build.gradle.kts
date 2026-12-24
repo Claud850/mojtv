@@ -28,6 +28,12 @@ android {
     }
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("mojtv") }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("mojtv")
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = false
+        }
     }
     lint { abortOnError = false; checkReleaseBuilds = false }
 }
