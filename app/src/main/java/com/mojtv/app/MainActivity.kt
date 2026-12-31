@@ -458,8 +458,7 @@ class MainActivity : Activity() {
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ ->
             if (vodMenu) shown.getOrNull(pos)?.let { openVod(it) }
-            else shown.getOrNull(pos)?.let { play(it.no - 1) }
-            hideMenu()
+            else { shown.getOrNull(pos)?.let { play(it.no - 1) }; hideMenu() }
         }
         list.setOnItemLongClickListener { _, _, pos, _ ->
             if (!vodMenu) shown.getOrNull(pos)?.let { toggleFav(it) }
@@ -494,7 +493,6 @@ class MainActivity : Activity() {
         grid.adapter = posterAdapter
         grid.setOnItemClickListener { _, _, pos, _ ->
             shown.getOrNull(pos)?.let { openVod(it) }
-            hideMenu()
         }
         menuPanel.addView(list, LinearLayout.LayoutParams(mp, 0, 1f))
         menuPanel.addView(grid, LinearLayout.LayoutParams(mp, 0, 1f))
@@ -1356,19 +1354,27 @@ class MainActivity : Activity() {
     /** Detalji filma: plakat, opis i gumb Pokreni (opis dolazi od pružatelja, ako ga ima). */
     private fun showVodDetail(c: Channel) {
         val pl = plists.firstOrNull { it.id == c.src }
+        val dm = resources.displayMetrics
+        val tall = dm.heightPixels > dm.widthPixels
+        val hdp = (dm.heightPixels / dm.density).toInt()
+        val textH = dp(maxOf(160, if (tall) hdp - 420 else hdp - 160))
+        val mp = ViewGroup.LayoutParams.MATCH_PARENT
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (tall) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             setPadding(dp(16), dp(12), dp(16), dp(4))
         }
-        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START }
-        root.addView(img, LinearLayout.LayoutParams(dp(120), dp(180)))
+        val img = ImageView(this).apply { scaleType = if (tall) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.FIT_START }
+        root.addView(img, if (tall) LinearLayout.LayoutParams(mp, dp(200))
+            else LinearLayout.LayoutParams(dp(180), minOf(dp(270), textH)))
         val tv = TextView(this).apply {
-            textSize = 14f; setTextColor(Color.WHITE); setPadding(dp(14), 0, 0, 0)
+            textSize = if (tall) 16f else 17f; setTextColor(Color.WHITE)
+            setPadding(if (tall) 0 else dp(16), if (tall) dp(10) else 0, 0, 0)
             text = "Učitavanje opisa…"
         }
         val sv = ScrollView(this)
         sv.addView(tv)
-        root.addView(sv, LinearLayout.LayoutParams(0, dp(240), 1f))
+        root.addView(sv, if (tall) LinearLayout.LayoutParams(mp, textH)
+            else LinearLayout.LayoutParams(0, textH, 1f))
         if (c.logo.isNotEmpty()) img.load(c.logo)
         val dlg = AlertDialog.Builder(this)
             .setTitle(c.name)
@@ -1377,6 +1383,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Natrag", null)
             .create()
         dlg.show()
+        dlg.window?.setLayout((dm.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         if (pl == null || c.tvgId.isEmpty()) { tv.text = "Opis nije dostupan."; return }
         Thread {
             var txt = "Opis nije dostupan."
@@ -1437,6 +1444,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Zatvori", null)
             .create()
         dlg.show()
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         val seasons = ArrayList<Pair<Int, List<Ep>>>()
         epList.setOnItemClickListener { _, _, pos, _ ->
             val ep = seasons.getOrNull(seasonSpin.selectedItemPosition)?.second?.getOrNull(pos)
@@ -1533,6 +1541,7 @@ class MainActivity : Activity() {
     }
 
     private fun playVod(c: Channel) {
+        hideMenu()
         h.removeCallbacks(retry)
         failRounds = 0; gaveUp = false
         vodMode = true; vodItem = c
