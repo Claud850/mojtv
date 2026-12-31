@@ -2,6 +2,7 @@ package com.mojtv.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.widget.AbsListView
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -1367,7 +1368,7 @@ class MainActivity : Activity() {
         }
         val sv = ScrollView(this)
         sv.addView(tv)
-        root.addView(sv, LinearLayout.LayoutParams(dp(420), dp(240)))
+        root.addView(sv, LinearLayout.LayoutParams(0, dp(240), 1f))
         if (c.logo.isNotEmpty()) img.load(c.logo)
         val dlg = AlertDialog.Builder(this)
             .setTitle(c.name)
@@ -1423,8 +1424,8 @@ class MainActivity : Activity() {
         }
         val sv = ScrollView(this)
         sv.addView(tv)
-        top.addView(sv, LinearLayout.LayoutParams(dp(420), dp(150)))
-        root.addView(top, LinearLayout.LayoutParams(wc, wc))
+        top.addView(sv, LinearLayout.LayoutParams(0, dp(150), 1f))
+        root.addView(top, LinearLayout.LayoutParams(mp, wc))
         val seasonSpin = Spinner(this)
         root.addView(seasonSpin, LinearLayout.LayoutParams(mp, wc))
         val epList = ListView(this)
@@ -1663,7 +1664,30 @@ class MainActivity : Activity() {
     // ---------------- Tipke (daljinski) ----------------
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (e.action == KeyEvent.ACTION_DOWN && controls.visibility == View.VISIBLE) keepControls()
+        if (e.action == KeyEvent.ACTION_DOWN && menuPanel.visibility == View.VISIBLE && menuJump(e.keyCode)) return true
         return super.dispatchKeyEvent(e)
+    }
+
+    /** Izbornik: lijevo = skok na gornji dio, CH+/CH- = stranica gore/dolje. */
+    private fun menuJump(k: Int): Boolean {
+        val inGrid = grid.hasFocus()
+        if (!inGrid && !list.hasFocus()) return false
+        val view: AbsListView = if (inGrid) grid else list
+        val pos = view.selectedItemPosition
+        val cols = if (inGrid) maxOf(1, grid.numColumns) else 1
+        val page = if (inGrid) cols * 3 else 10
+        when (k) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (pos >= 0 && pos % cols != 0) return false
+                val top = if (modeRow.visibility == View.VISIBLE) modeRow.getChildAt(0) else groupSpinner
+                return top.requestFocus()
+            }
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> view.setSelection(maxOf(0, pos - page))
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN ->
+                view.setSelection(maxOf(0, minOf(shown.size - 1, pos + page)))
+            else -> return false
+        }
+        return true
     }
 
     override fun onKeyDown(k: Int, e: KeyEvent): Boolean {
