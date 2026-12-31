@@ -98,7 +98,10 @@ class MainActivity : Activity() {
 
     private var favs = HashSet<String>()
     private var toTop = false
-    private lateinit var epgBox: TextView
+    private lateinit var epgBox: ListView
+    private var epgItems = listOf<Epg.Prog>()
+    private var epgFrom = 0
+    private var firstMenu = true
     private var pin = ""
     private var locked = listOf<String>()
     private var epgUrl = ""
@@ -505,16 +508,20 @@ class MainActivity : Activity() {
         menuPanel.addView(sbtn("MojTV " + appVer + " · provjeri ažuriranje") { checkUpdate(true) }.apply { textSize = 11f; alpha = 0.75f })
         root.addView(menuPanel, FrameLayout.LayoutParams(dp(460), mp).apply { gravity = Gravity.START })
 
-        epgBox = TextView(this).apply {
-            textSize = 15f; setTextColor(Color.WHITE); setBackgroundColor(0xE6101218.toInt())
-            setPadding(dp(14), dp(12), dp(14), dp(12)); visibility = View.GONE
+        epgBox = ListView(this).apply {
+            setBackgroundColor(0xE6101218.toInt()); visibility = View.GONE
+            selector = ColorDrawable(0x883366FF.toInt())
         }
-        root.addView(epgBox, FrameLayout.LayoutParams(dp(360), wc).apply { gravity = Gravity.END or Gravity.TOP })
+        epgBox.setOnItemClickListener { _, _, pos, _ -> epgItems.getOrNull(pos)?.let { showProg(it) } }
+        root.addView(epgBox, FrameLayout.LayoutParams(dp(360), mp).apply { gravity = Gravity.END })
         list.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { showEpg(pos) }
-            override fun onNothingSelected(p: AdapterView<*>?) { epgBox.visibility = View.GONE }
+            override fun onNothingSelected(p: AdapterView<*>?) { if (!epgBox.hasFocus()) epgBox.visibility = View.GONE }
         }
-        list.setOnFocusChangeListener { _, has -> if (has) showEpg(list.selectedItemPosition) else epgBox.visibility = View.GONE }
+        list.setOnFocusChangeListener { _, has ->
+            if (has) showEpg(list.selectedItemPosition)
+            else list.post { if (!list.hasFocus() && !epgBox.hasFocus()) epgBox.visibility = View.GONE }
+        }
 
         setContentView(root)
     }
@@ -575,7 +582,11 @@ class MainActivity : Activity() {
     private fun showMenu() {
         controls.visibility = View.GONE; menuPanel.visibility = View.VISIBLE
         adapter.notifyDataSetChanged()
-        list.setSelection(0); grid.setSelection(0)
+        if (firstMenu) { firstMenu = false; list.setSelection(0); grid.setSelection(0) }
+        else {
+            val pos = shown.indexOfFirst { it.no - 1 == current }
+            if (pos >= 0) list.setSelection(pos)
+        }
         if (vodMenu && vodView == 2) grid.requestFocus() else list.requestFocus()
     }
 
@@ -601,12 +612,25 @@ class MainActivity : Activity() {
         val free = resources.displayMetrics.widthPixels - dp(460)
         if (free < dp(220) || c.tvgId.isEmpty() || isLocked(c)) return
         val t = System.currentTimeMillis()
-        val l = (Epg.data[c.tvgId] ?: return).filter { it.stop > t }.take(10)
+        val l = (Epg.data[c.tvgId] ?: return).filter { it.stop > t }
         if (l.isEmpty()) return
-        epgBox.text = c.name + "\n\n" + l.joinToString("\n\n") { fmt(it.start) + "  " + it.title }
-        epgBox.layoutParams = FrameLayout.LayoutParams(minOf(free, dp(400)), ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { gravity = Gravity.END or Gravity.TOP }
+        epgItems = l
+        val rows = l.map { fmt(it.start) + "  " + it.title }
+        epgBox.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, rows) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                super.getView(position, convertView, parent).also { (it as TextView).setTextColor(Color.WHITE); it.textSize = 15f }
+        }
+        epgBox.layoutParams = FrameLayout.LayoutParams(minOf(free, dp(400)), ViewGroup.LayoutParams.MATCH_PARENT)
+            .apply { gravity = Gravity.END }
         epgBox.visibility = View.VISIBLE
+    }
+
+    private fun showProg(p: Epg.Prog) {
+        AlertDialog.Builder(this)
+            .setTitle(p.title)
+            .setMessage(fmt(p.start) + " – " + fmt(p.stop) + "\n\n" + p.desc.ifEmpty { "Opis nije dostupan." })
+            .setPositiveButton("Natrag", null)
+            .show()
     }
 
     // ---------------- Favoriti filmova i serija (spremljeno samo u aplikaciji) ----------------
@@ -1769,6 +1793,16 @@ class MainActivity : Activity() {
 
     /** Izbornik: lijevo = skok na gornji dio, CH+/CH- = stranica gore/dolje. */
     private fun menuJump(k: Int): Boolean {
+        if (epgBox.hasFocus()) {
+            if (k != KeyEvent.KEYCODE_DPAD_LEFT && k != KeyEvent.KEYCODE_BACK) return false
+            list.requestFocus(); list.setSelection(epgFrom)
+            return true
+        }
+        if (k == KeyEvent.KEYCODE_DPAD_RIGHT && list.hasFocus() && epgBox.visibility == View.VISIBLE) {
+            epgFrom = list.selectedItemPosition
+            epgBox.requestFocus(); epgBox.setSelection(0)
+            return true
+        }
         val inGrid = grid.hasFocus()
         if (!inGrid && !list.hasFocus()) return false
         val view: AbsListView = if (inGrid) grid else list

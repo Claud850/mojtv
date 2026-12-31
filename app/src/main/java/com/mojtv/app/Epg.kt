@@ -12,7 +12,7 @@ import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 
 object Epg {
-    class Prog(val start: Long, val stop: Long, val title: String)
+    class Prog(val start: Long, val stop: Long, val title: String, val desc: String = "")
 
     @Volatile
     var data: Map<String, List<Prog>> = emptyMap()
@@ -65,6 +65,7 @@ object Epg {
         var st = ""
         var sp = ""
         var title = ""
+        var desc = ""
         var inProg = false
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG) {
@@ -74,6 +75,9 @@ object Epg {
                     st = p.getAttributeValue(null, "start") ?: ""
                     sp = p.getAttributeValue(null, "stop") ?: ""
                     title = ""
+                    desc = ""
+                } else if (p.name == "desc" && inProg && desc.isEmpty()) {
+                    desc = p.nextText().trim().take(1200)
                 } else if (p.name == "title" && inProg && title.isEmpty()) {
                     title = p.nextText().trim()
                 }
@@ -81,7 +85,7 @@ object Epg {
                 if (inProg && title.isNotEmpty()) {
                     val a = ts(st)
                     val b = ts(sp)
-                    if (b > from && a < limit) map.getOrPut(ch) { ArrayList() }.add(Prog(a, b, title))
+                    if (b > from && a < limit) map.getOrPut(ch) { ArrayList() }.add(Prog(a, b, title, desc))
                 }
                 inProg = false
             }
