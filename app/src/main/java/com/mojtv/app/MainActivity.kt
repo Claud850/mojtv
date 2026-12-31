@@ -97,6 +97,8 @@ class MainActivity : Activity() {
     private val resizeNames = arrayOf("Prilagodi", "Ispuni", "Zumiraj")
 
     private var favs = HashSet<String>()
+    private var toTop = false
+    private lateinit var epgBox: TextView
     private var pin = ""
     private var locked = listOf<String>()
     private var epgUrl = ""
@@ -324,7 +326,7 @@ class MainActivity : Activity() {
             val v = cv ?: makeTile()
             val t = v.tag as Tile
             val c = shown[p]
-            t.title.text = c.name
+            t.title.text = (if (isVFav(c)) "★ " else "") + c.name
             t.img.load(if (c.logo.isEmpty()) null else c.logo)
             return v
         }
@@ -345,7 +347,7 @@ class MainActivity : Activity() {
             if (vodMenu) {
                 r.title.text = c.name
                 r.sub.visibility = View.GONE
-                r.star.text = ""
+                r.star.text = if (isVFav(c)) "★" else ""
                 if (vodView == 0) {
                     r.logo.visibility = View.GONE
                 } else {
@@ -443,7 +445,7 @@ class MainActivity : Activity() {
         }
         groupSpinner = Spinner(this)
         groupSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { if (vodMenu) onVodCategory(pos) else applyFilter() }
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { toTop = true; if (vodMenu) onVodCategory(pos) else applyFilter() }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
         search = EditText(this).apply {
@@ -461,7 +463,7 @@ class MainActivity : Activity() {
             else { shown.getOrNull(pos)?.let { play(it.no - 1) }; hideMenu() }
         }
         list.setOnItemLongClickListener { _, _, pos, _ ->
-            if (!vodMenu) shown.getOrNull(pos)?.let { toggleFav(it) }
+            shown.getOrNull(pos)?.let { if (vodMenu) toggleVFav(it) else toggleFav(it) }
             true
         }
         modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
@@ -494,10 +496,25 @@ class MainActivity : Activity() {
         grid.setOnItemClickListener { _, _, pos, _ ->
             shown.getOrNull(pos)?.let { openVod(it) }
         }
+        grid.setOnItemLongClickListener { _, _, pos, _ ->
+            shown.getOrNull(pos)?.let { toggleVFav(it) }
+            true
+        }
         menuPanel.addView(list, LinearLayout.LayoutParams(mp, 0, 1f))
         menuPanel.addView(grid, LinearLayout.LayoutParams(mp, 0, 1f))
         menuPanel.addView(sbtn("MojTV " + appVer + " · provjeri ažuriranje") { checkUpdate(true) }.apply { textSize = 11f; alpha = 0.75f })
         root.addView(menuPanel, FrameLayout.LayoutParams(dp(460), mp).apply { gravity = Gravity.START })
+
+        epgBox = TextView(this).apply {
+            textSize = 15f; setTextColor(Color.WHITE); setBackgroundColor(0xE6101218.toInt())
+            setPadding(dp(14), dp(12), dp(14), dp(12)); visibility = View.GONE
+        }
+        root.addView(epgBox, FrameLayout.LayoutParams(dp(360), wc).apply { gravity = Gravity.END or Gravity.TOP })
+        list.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { showEpg(pos) }
+            override fun onNothingSelected(p: AdapterView<*>?) { epgBox.visibility = View.GONE }
+        }
+        list.setOnFocusChangeListener { _, has -> if (has) showEpg(list.selectedItemPosition) else epgBox.visibility = View.GONE }
 
         setContentView(root)
     }
@@ -558,12 +575,77 @@ class MainActivity : Activity() {
     private fun showMenu() {
         controls.visibility = View.GONE; menuPanel.visibility = View.VISIBLE
         adapter.notifyDataSetChanged()
-        val pos = shown.indexOfFirst { it.no - 1 == current }
-        if (pos >= 0) list.setSelection(pos)
+        list.setSelection(0); grid.setSelection(0)
         if (vodMenu && vodView == 2) grid.requestFocus() else list.requestFocus()
     }
 
-    private fun hideMenu() { menuPanel.visibility = View.GONE }
+    private fun hideMenu() { menuPanel.visibility = View.GONE; epgBox.visibility = View.GONE }
+
+    private fun goTop() {
+        if (!toTop || shown.isEmpty()) return
+        toTop = false
+        list.post {
+            list.setSelection(0); grid.setSelection(0)
+            if (menuPanel.visibility == View.VISIBLE) {
+                if (vodMenu && vodView == 2) grid.requestFocus() else list.requestFocus()
+                if (list.hasFocus()) showEpg(0)
+            }
+        }
+    }
+
+    /** Raspored desno od izbornika (samo TV kanali i ako ima mjesta na ekranu). */
+    private fun showEpg(pos: Int) {
+        epgBox.visibility = View.GONE
+        if (vodMenu || menuPanel.visibility != View.VISIBLE) return
+        val c = shown.getOrNull(pos) ?: return
+        val free = resources.displayMetrics.widthPixels - dp(460)
+        if (free < dp(220) || c.tvgId.isEmpty() || isLocked(c)) return
+        val t = System.currentTimeMillis()
+        val l = (Epg.data[c.tvgId] ?: return).filter { it.stop > t }.take(10)
+        if (l.isEmpty()) return
+        epgBox.text = c.name + "\n\n" + l.joinToString("\n\n") { fmt(it.start) + "  " + it.title }
+        epgBox.layoutParams = FrameLayout.LayoutParams(minOf(free, dp(400)), ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { gravity = Gravity.END or Gravity.TOP }
+        epgBox.visibility = View.VISIBLE
+    }
+
+    // ---------------- Favoriti filmova i serija (spremljeno samo u aplikaciji) ----------------
+    private fun vKey(c: Channel) = (if (c.url.isEmpty()) "s|" else "m|") + c.src + "|" + c.tvgId
+
+    private fun vFavs(): JSONObject = try { JSONObject(prefs.getString("vfav", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+
+    private fun isVFav(c: Channel) = vFavs().has(vKey(c))
+
+    private fun vFavList(): List<Channel> {
+        val j = vFavs()
+        val out = ArrayList<Channel>()
+        for (k in j.keys()) {
+            if (k.startsWith("s|") != serMode) continue
+            val o = j.getJSONObject(k)
+            out.add(Channel(0, o.optString("n"), o.optString("g"), o.optString("u"), o.optString("l"), o.optString("i"), emptyList(), false, o.optString("p")))
+        }
+        return visibleVod(out).sortedBy { it.name.lowercase() }
+    }
+
+    private fun toggleVFav(c: Channel) {
+        val j = vFavs()
+        val k = vKey(c)
+        if (j.has(k)) { j.remove(k); flash("Uklonjeno iz favorita") }
+        else {
+            j.put(k, JSONObject().put("n", c.name).put("g", c.group).put("u", c.url).put("l", c.logo).put("i", c.tvgId).put("p", c.src))
+            flash("Dodano u favorite ★")
+        }
+        prefs.edit().putString("vfav", j.toString()).apply()
+        if (vodMenu && groupSpinner.selectedItemPosition == 1) { vodItems = vFavList(); applyVodFilter() }
+        else adapter.notifyDataSetChanged()
+    }
+
+    private fun favButton(dlg: AlertDialog, c: Channel) {
+        val b = dlg.getButton(AlertDialog.BUTTON_NEUTRAL)
+        fun label() { b.text = if (isVFav(c)) "★ Ukloni iz favorita" else "☆ U favorite" }
+        label()
+        b.setOnClickListener { toggleVFav(c); label() }
+    }
 
     private fun cycleResize() {
         resizeIdx = (resizeIdx + 1) % resizeModes.size
@@ -1197,6 +1279,7 @@ class MainActivity : Activity() {
         val multi = cl.map { it.pl.id }.distinct().size > 1
         val items = ArrayList<String>()
         items.add(if (serMode) "Sve serije" else "Svi filmovi")
+        items.add("★ Favoriti")
         for (c in cl) items.add((if (groupLocked(c.name)) "🔒 " else "") + c.name + (if (multi) " (" + c.pl.name + ")" else ""))
         groupSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
     }
@@ -1258,8 +1341,9 @@ class MainActivity : Activity() {
     private fun onVodCategory(pos: Int) {
         val cl = cats()
         if (pos <= 0) { loadVodAll(); return }
-        if (pos > cl.size) { vodItems = listOf(); shown = listOf(); adapter.notifyDataSetChanged(); return }
-        val vc = cl[pos - 1]
+        if (pos == 1) { vodItems = vFavList(); applyVodFilter(); return }
+        if (pos > cl.size + 1) { vodItems = listOf(); shown = listOf(); adapter.notifyDataSetChanged(); return }
+        val vc = cl[pos - 2]
         if (groupLocked(vc.name) && !unlocked) { askPin { onVodCategory(pos) }; return }
         val ser = serMode
         val key = (if (ser) "s:" else "m:") + vc.pl.id + ":" + vc.id
@@ -1322,6 +1406,7 @@ class MainActivity : Activity() {
         val q = search.text.toString().trim().lowercase()
         shown = if (q.isEmpty()) vodItems else vodItems.filter { it.name.lowercase().contains(q) }
         adapter.notifyDataSetChanged()
+        goTop()
     }
 
     private fun updateSearchBtn() {
@@ -1381,8 +1466,10 @@ class MainActivity : Activity() {
             .setView(root)
             .setPositiveButton("▶ Pokreni") { _, _ -> playVod(c) }
             .setNegativeButton("Natrag", null)
+            .setNeutralButton("☆ U favorite", null)
             .create()
         dlg.show()
+        favButton(dlg, c)
         dlg.window?.setLayout((dm.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         if (pl == null || c.tvgId.isEmpty()) { tv.text = "Opis nije dostupan."; return }
         Thread {
@@ -1442,8 +1529,10 @@ class MainActivity : Activity() {
             .setTitle(c.name)
             .setView(root)
             .setNegativeButton("Zatvori", null)
+            .setNeutralButton("☆ U favorite", null)
             .create()
         dlg.show()
+        favButton(dlg, c)
         dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         val seasons = ArrayList<Pair<Int, List<Ep>>>()
         epList.setOnItemClickListener { _, _, pos, _ ->
@@ -1603,6 +1692,7 @@ class MainActivity : Activity() {
             okGroup && (q.isEmpty() || c.name.lowercase().contains(q))
         }
         adapter.notifyDataSetChanged()
+        goTop()
     }
 
     // ---------------- Favoriti / zaključavanje ----------------
